@@ -25,7 +25,6 @@ jobs:
         run: |
           cd sdk
           ./scripts/feeds update -a
-          # 确保拉取所有依赖
           ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl pango
 
       - name: Create Guacamole Package Makefile
@@ -62,6 +61,9 @@ jobs:
 
           define Build/Configure
           \t(cd $(PKG_BUILD_DIR); \\
+          \t\texport CFLAGS="-I$(STAGING_DIR)/usr/include -I$(STAGING_DIR)/usr/include/libpng16" && \\
+          \t\texport LDFLAGS="-L$(STAGING_DIR)/usr/lib" && \\
+          \t\texport PKG_CONFIG_PATH="$(STAGING_DIR)/usr/lib/pkgconfig:$(STAGING_DIR)/usr/share/pkgconfig" && \\
           \t\texport FREERDP_CFLAGS="-I$(STAGING_DIR)/usr/include/freerdp2" && \\
           \t\texport FREERDP_LIBS="-lfreerdp2" && \\
           \t\texport WINPR_CFLAGS="-I$(STAGING_DIR)/usr/include/winpr2" && \\
