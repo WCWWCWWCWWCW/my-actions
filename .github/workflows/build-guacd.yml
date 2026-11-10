@@ -25,7 +25,7 @@ jobs:
         run: |
           cd sdk
           ./scripts/feeds update -a
-          # 加入 pango 依赖
+          # 确保拉取所有依赖
           ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl pango
 
       - name: Create Guacamole Package Makefile
@@ -62,6 +62,10 @@ jobs:
 
           define Build/Configure
           \t(cd $(PKG_BUILD_DIR); \\
+          \t\texport FREERDP_CFLAGS="-I$(STAGING_DIR)/usr/include/freerdp2" && \\
+          \t\texport FREERDP_LIBS="-lfreerdp2" && \\
+          \t\texport WINPR_CFLAGS="-I$(STAGING_DIR)/usr/include/winpr2" && \\
+          \t\texport WINPR_LIBS="-lwinpr2" && \\
           \t\t./configure \\
           \t\t\t--prefix=/usr \\
           \t\t\t--host=$(GNU_TARGET_NAME) \\
@@ -110,11 +114,11 @@ jobs:
           
           make defconfig
           
-          # 执行编译，如果失败则打印 config.log 的最后 100 行
+          # 执行编译，如果失败则精准提取 config.log 中的错误行
           make package/guacamole-server/compile V=s -j1 || (
             echo "=== BUILD FAILED ==="; 
-            echo "--- CONFIG.LOG TAIL ---"; 
-            find build_dir -name "config.log" -path "*guacamole*" -exec tail -n 100 {} \; ; 
+            echo "--- CRITICAL ERRORS IN CONFIG.LOG ---"; 
+            find build_dir -name "config.log" -path "*guacamole*" -exec grep -n -i -E "error|not found|no such file|cannot find|undefined reference" {} \; ; 
             exit 1
           )
 
