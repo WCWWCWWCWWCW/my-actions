@@ -1,7 +1,7 @@
 name: Build guacd for OpenWrt
 
 on:
-  workflow_dispatch: # 允许手动触发
+  workflow_dispatch:
 
 jobs:
   build:
@@ -17,92 +17,92 @@ jobs:
 
       - name: Download and Extract OpenWrt SDK
         run: |
-          # 下载与红米AX3000匹配的SDK (ramips/mt7621, OpenWrt 21.02.7)
           wget -q https://downloads.openwrt.org/releases/21.02.7/targets/ramips/mt7621/openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64.tar.xz
           tar -xf openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64.tar.xz
           mv openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64 sdk
-          ls -la sdk | head -n 10
+
+      - name: Setup OpenWrt Feeds
+        run: |
+          cd sdk
+          ./scripts/feeds update -a
+          # 安装 guacd 所需的库
+          ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid
 
       - name: Create Guacamole Package Makefile
         run: |
           mkdir -p sdk/package/guacamole-server
-          cat > sdk/package/guacamole-server/Makefile << 'EOF'
-          include $(TOPDIR)/rules.mk
-
-          PKG_NAME:=guacamole-server
-          PKG_VERSION:=1.5.5
-          PKG_RELEASE:=1
-
-          PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-          PKG_SOURCE_URL:=https://downloads.apache.org/guacamole/$(PKG_VERSION)/source/
-          PKG_HASH:=skip
-
-          # 由于源码包含 configure 脚本，这里需要 autoreconf
-          PKG_FIXUP:=autoreconf
-          PKG_INSTALL:=1
-
-          include $(INCLUDE_DIR)/package.mk
-
-          define Package/guacd
-            SECTION:=net
-            CATEGORY:=Network
-            TITLE:=Guacamole proxy daemon
-            DEPENDS:=+libcairo +libjpeg-turbo +libpng +ossp-uuid
-          endef
-
-          define Package/guacd/description
-            Guacamole proxy daemon for RDP.
-          endef
-
-          # 交叉编译配置，仅开启 RDP
-          define Build/Configure
-            (cd $(PKG_BUILD_DIR); \
-              ./configure \
-                --prefix=/usr \
-                --host=$(GNU_TARGET_NAME) \
-                --build=$(GNU_HOST_NAME) \
-                --with-rdp \
-                --without-vnc \
-                --without-ssh \
-                --without-telnet \
-                --disable-guacenc \
-                --disable-guaclog \
-                --with-cairo \
-                --without-pango \
-                --with-ffmpeg=no \
-                --with-terminal=no \
-            )
-          endef
-
-          define Package/guacd/install
-            $(INSTALL_DIR) $(1)/usr/sbin
-            $(INSTALL_BIN) $(PKG_BUILD_DIR)/src/guacd/guacd $(1)/usr/sbin/
-            $(INSTALL_DIR) $(1)/usr/lib
-            $(CP) $(PKG_BUILD_DIR)/src/libguac/.libs/libguac.so* $(1)/usr/lib/
-            $(CP) $(PKG_BUILD_DIR)/src/protocols/rdp/.libs/libguac-client-rdp.so* $(1)/usr/lib/
-          endef
-
-          $(eval $(call BuildPackage,guacd))
-          EOF
+          # 这里使用 printf 确保每一行都是正确的 Tab 缩进
+          printf '%s\n' \
+          'include $(TOPDIR)/rules.mk' \
+          '' \
+          'PKG_NAME:=guacamole-server' \
+          'PKG_VERSION:=1.5.5' \
+          'PKG_RELEASE:=1' \
+          '' \
+          'PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz' \
+          'PKG_SOURCE_URL:=https://downloads.apache.org/guacamole/$(PKG_VERSION)/source/' \
+          'PKG_HASH:=skip' \
+          '' \
+          'PKG_FIXUP:=autoreconf' \
+          'PKG_INSTALL:=1' \
+          '' \
+          'include $(INCLUDE_DIR)/package.mk' \
+          '' \
+          'define Package/guacd' \
+          '	SECTION:=net' \
+          '	CATEGORY:=Network' \
+          '	TITLE:=Guacamole proxy daemon' \
+          '	DEPENDS:=+libcairo +libjpeg-turbo +libpng +ossp-uuid' \
+          'endef' \
+          '' \
+          'define Package/guacd/description' \
+          '	Guacamole proxy daemon for RDP.' \
+          'endef' \
+          '' \
+          'define Build/Configure' \
+          '	(cd $(PKG_BUILD_DIR); \' \
+          '		./configure \' \
+          '			--prefix=/usr \' \
+          '			--host=$(GNU_TARGET_NAME) \' \
+          '			--build=$(GNU_HOST_NAME) \' \
+          '			--with-rdp \' \
+          '			--without-vnc \' \
+          '			--without-ssh \' \
+          '			--without-telnet \' \
+          '			--disable-guacenc \' \
+          '			--disable-guaclog \' \
+          '			--with-cairo \' \
+          '			--without-pango \' \
+          '			--with-ffmpeg=no \' \
+          '			--with-terminal=no \' \
+          '	)' \
+          'endef' \
+          '' \
+          'define Package/guacd/install' \
+          '	$(INSTALL_DIR) $(1)/usr/sbin' \
+          '	$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/guacd/guacd $(1)/usr/sbin/' \
+          '	$(INSTALL_DIR) $(1)/usr/lib' \
+          '	$(CP) $(PKG_BUILD_DIR)/src/libguac/.libs/libguac.so* $(1)/usr/lib/' \
+          '	$(CP) $(PKG_BUILD_DIR)/src/protocols/rdp/.libs/libguac-client-rdp.so* $(1)/usr/lib/' \
+          'endef' \
+          '' \
+          '$(eval $(call BuildPackage,guacd))' \
+          > sdk/package/guacamole-server/Makefile
 
       - name: Configure and Compile guacd
         run: |
           cd sdk
-          # 强制开启 RDP 及其图形渲染依赖
           echo "CONFIG_PACKAGE_guacd=y" >> .config
           echo "CONFIG_PACKAGE_libcairo=y" >> .config
           echo "CONFIG_PACKAGE_libjpeg-turbo=y" >> .config
           echo "CONFIG_PACKAGE_libpng=y" >> .config
           echo "CONFIG_PACKAGE_ossp-uuid=y" >> .config
           
-          # 解决环境问题，确保交叉编译器的路径正确
           export STAGING_DIR=$(pwd)/staging_dir
           export PATH=$(pwd)/staging_dir/host/bin:$PATH
           
-          # 生成默认配置
           make defconfig
-          
-          # 开始编译，V=s 输出详细日志，-j1 防止日志交错
+          # 使用单线程和详细日志，方便排查
           make package/guacamole-server/compile V=s -j1
 
       - name: Upload IPK Artifact
