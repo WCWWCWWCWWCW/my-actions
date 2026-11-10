@@ -25,7 +25,8 @@ jobs:
         run: |
           cd sdk
           ./scripts/feeds update -a
-          ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl
+          # 加入 pango 依赖
+          ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl pango
 
       - name: Create Guacamole Package Makefile
         run: |
@@ -52,7 +53,7 @@ jobs:
           \tSECTION:=net
           \tCATEGORY:=Network
           \tTITLE:=Guacamole proxy daemon
-          \tDEPENDS:=+libcairo +libjpeg-turbo +libpng +ossp-uuid +freerdp +libopenssl
+          \tDEPENDS:=+libcairo +libjpeg-turbo +libpng +ossp-uuid +freerdp +libopenssl +pango
           endef
 
           define Package/guacd/description
@@ -72,7 +73,7 @@ jobs:
           \t\t\t--disable-guacenc \\
           \t\t\t--disable-guaclog \\
           \t\t\t--with-cairo \\
-          \t\t\t--without-pango \\
+          \t\t\t--with-pango \\
           \t\t\t--with-ffmpeg=no \\
           \t\t\t--with-terminal=no \\
           \t)
@@ -102,13 +103,20 @@ jobs:
           echo "CONFIG_PACKAGE_ossp-uuid=y" >> .config
           echo "CONFIG_PACKAGE_freerdp=y" >> .config
           echo "CONFIG_PACKAGE_libopenssl=y" >> .config
+          echo "CONFIG_PACKAGE_pango=y" >> .config
           
           export STAGING_DIR=$(pwd)/staging_dir
           export PATH=$(pwd)/staging_dir/host/bin:$PATH
           
           make defconfig
-          # 尝试编译，失败则捕获日志
-          make package/guacamole-server/compile V=s -j1 || (echo "=== BUILD FAILED ==="; find build_dir -name "*.log" -exec tail -n 50 {} \; ; exit 1)
+          
+          # 执行编译，如果失败则打印 config.log 的最后 100 行
+          make package/guacamole-server/compile V=s -j1 || (
+            echo "=== BUILD FAILED ==="; 
+            echo "--- CONFIG.LOG TAIL ---"; 
+            find build_dir -name "config.log" -path "*guacamole*" -exec tail -n 100 {} \; ; 
+            exit 1
+          )
 
       - name: Upload ALL IPKs
         if: always()
