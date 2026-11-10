@@ -13,11 +13,11 @@ jobs:
       - name: Install Host Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libssl-dev libncurses5-dev gawk unzip gettext bison flex python3
+          # 补充了 autoconf/automake/libtool，用于处理 GitHub 源码
+          sudo apt-get install -y build-essential libssl-dev libncurses5-dev gawk unzip gettext bison flex python3 autoconf automake libtool
 
       - name: Download and Extract OpenWrt SDK
         run: |
-          # 下载与红米AX3000匹配的SDK (ramips/mt7621, OpenWrt 21.02.7)
           wget -q https://downloads.openwrt.org/releases/21.02.7/targets/ramips/mt7621/openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64.tar.xz
           tar -xf openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64.tar.xz
           mv openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64 sdk
@@ -26,15 +26,15 @@ jobs:
         run: |
           cd sdk
           ./scripts/feeds update -a
-          # 拉取 guacd 的所有必要依赖，特别是 freerdp
+          # 拉取依赖
           ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl
 
       - name: Create Guacamole Package Makefile
         run: |
-          # 使用 Python 生成 Makefile，绝对保证 tab 缩进正确
+          # 【关键修复】：先创建目录，再写入文件
+          mkdir -p sdk/package/guacamole-server
+          
           python3 - << 'PYEOF'
-          import os
-
           makefile_content = """\
           include $(TOPDIR)/rules.mk
 
@@ -42,8 +42,6 @@ jobs:
           PKG_VERSION:=1.5.5
           PKG_RELEASE:=1
 
-          PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-          PKG_SOURCE_URL:=https://github.com/apache/guacamole-server/archive/refs/tags/
           PKG_SOURCE_PROTO:=git
           PKG_SOURCE_URL:=https://github.com/apache/guacamole-server.git
           PKG_SOURCE_VERSION:=1.5.5
@@ -97,7 +95,6 @@ jobs:
           with open("sdk/package/guacamole-server/Makefile", "w") as f:
               f.write(makefile_content)
           PYEOF
-          mkdir -p sdk/package/guacamole-server
 
       - name: Configure and Compile guacd
         run: |
@@ -114,7 +111,7 @@ jobs:
           export PATH=$(pwd)/staging_dir/host/bin:$PATH
           
           make defconfig
-          # 详细日志，单线程
+          # 开始编译，V=s 打印详细日志，-j1 单线程防崩溃
           make package/guacamole-server/compile V=s -j1
 
       - name: Upload IPK Artifact
