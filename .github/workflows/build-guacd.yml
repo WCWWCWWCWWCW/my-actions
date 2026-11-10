@@ -13,7 +13,6 @@ jobs:
       - name: Install Host Dependencies
         run: |
           sudo apt-get update
-          # 补充了 autoconf/automake/libtool，用于处理 GitHub 源码
           sudo apt-get install -y build-essential libssl-dev libncurses5-dev gawk unzip gettext bison flex python3 autoconf automake libtool
 
       - name: Download and Extract OpenWrt SDK
@@ -26,14 +25,11 @@ jobs:
         run: |
           cd sdk
           ./scripts/feeds update -a
-          # 拉取依赖
           ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl
 
       - name: Create Guacamole Package Makefile
         run: |
-          # 【关键修复】：先创建目录，再写入文件
           mkdir -p sdk/package/guacamole-server
-          
           python3 - << 'PYEOF'
           makefile_content = """\
           include $(TOPDIR)/rules.mk
@@ -111,12 +107,12 @@ jobs:
           export PATH=$(pwd)/staging_dir/host/bin:$PATH
           
           make defconfig
-          # 开始编译，V=s 打印详细日志，-j1 单线程防崩溃
-          make package/guacamole-server/compile V=s -j1
+          # 尝试编译，失败则捕获日志
+          make package/guacamole-server/compile V=s -j1 || (echo "=== BUILD FAILED ==="; find build_dir -name "*.log" -exec tail -n 50 {} \; ; exit 1)
 
-      - name: Upload IPK Artifact
+      - name: Upload ALL IPKs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: guacd-ipk
+          name: all-ipks
           path: sdk/bin/packages/*/base/*.ipk
