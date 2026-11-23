@@ -27,6 +27,10 @@ jobs:
           go-version: '1.21.10'
           cache: true
           check-latest: true
+        # 【关键修复】强制使用本地已安装的 Go 版本，忽略 go.mod 中的 toolchain 指令
+        # 防止因 go.mod 声明了不存在的 go1.26 而尝试下载失败
+        env:
+          GOTOOLCHAIN: local
 
       - name: 全架构交叉编译生成可执行文件
         run: |
