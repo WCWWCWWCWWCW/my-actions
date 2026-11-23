@@ -1,132 +1,52 @@
-name: Build guacd for OpenWrt
-
+name: Build zteOnu Zero-Error Multi-Arch Binaries
 on:
+  push:
+    branches: [ main, master ]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: 拉取官方zteOnu源码
         uses: actions/checkout@v4
+        with:
+          repository: Septrum101/zteOnu
+          fetch-depth: 0
+          ref: main
 
-      - name: Install Host Dependencies
+      - name: 安装指定版本Go编译环境
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21.10'
+          cache: true
+          check-latest: true
+
+      - name: 全架构交叉编译生成可执行文件
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libssl-dev libncurses5-dev gawk unzip gettext bison flex python3 autoconf automake libtool
+          # 编译适配Arm-v7a架构的二进制文件
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w" -o zteonu-linux-armv7 main.go
+          # 编译适配x86_64架构的二进制文件
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o zteonu-linux-amd64 main.go
+          # 编译适配Arm64架构的二进制文件
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o zteonu-linux-arm64 main.go
+          # 编译适配MIPS大端架构的二进制文件
+          CGO_ENABLED=0 GOOS=linux GOARCH=mips go build -ldflags "-s -w" -o zteonu-linux-mips main.go
+          # 编译适配MIPS小端架构的二进制文件
+          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle go build -ldflags "-s -w" -o zteonu-linux-mipsle main.go
+          # 批量给所有生成的二进制文件添加可执行权限
+          chmod +x zteonu-*
+          # 校验所有二进制文件生成成功
+          ls -lh zteonu-*
 
-      - name: Download and Extract OpenWrt SDK
-        run: |
-          wget -q https://downloads.openwrt.org/releases/21.02.7/targets/ramips/mt7621/openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64.tar.xz
-          tar -xf openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64.tar.xz
-          mv openwrt-sdk-21.02.7-ramips-mt7621_gcc-8.4.0_musl.Linux-x86_64 sdk
-
-      - name: Setup OpenWrt Feeds
-        run: |
-          cd sdk
-          ./scripts/feeds update -a
-          ./scripts/feeds install libcairo libjpeg-turbo libpng ossp-uuid freerdp libopenssl pango
-
-      - name: Create Guacamole Package Makefile
-        run: |
-          mkdir -p sdk/package/guacamole-server
-          python3 - << 'PYEOF'
-          makefile_content = """\
-          include $(TOPDIR)/rules.mk
-
-          PKG_NAME:=guacamole-server
-          PKG_VERSION:=1.5.5
-          PKG_RELEASE:=1
-
-          PKG_SOURCE_PROTO:=git
-          PKG_SOURCE_URL:=https://github.com/apache/guacamole-server.git
-          PKG_SOURCE_VERSION:=1.5.5
-          PKG_MIRROR_HASH:=skip
-
-          PKG_FIXUP:=autoreconf
-          PKG_INSTALL:=1
-
-          include $(INCLUDE_DIR)/package.mk
-
-          define Package/guacd
-          \tSECTION:=net
-          \tCATEGORY:=Network
-          \tTITLE:=Guacamole proxy daemon
-          \tDEPENDS:=+libcairo +libjpeg-turbo +libpng +ossp-uuid +freerdp +libopenssl +pango
-          endef
-
-          define Package/guacd/description
-          \tGuacamole proxy daemon for RDP.
-          endef
-
-          define Build/Configure
-          \t(cd $(PKG_BUILD_DIR); \\
-          \t\texport CFLAGS="-I$(STAGING_DIR)/usr/include -I$(STAGING_DIR)/usr/include/libpng16" && \\
-          \t\texport LDFLAGS="-L$(STAGING_DIR)/usr/lib" && \\
-          \t\texport PKG_CONFIG_PATH="$(STAGING_DIR)/usr/lib/pkgconfig:$(STAGING_DIR)/usr/share/pkgconfig" && \\
-          \t\texport FREERDP_CFLAGS="-I$(STAGING_DIR)/usr/include/freerdp2" && \\
-          \t\texport FREERDP_LIBS="-lfreerdp2" && \\
-          \t\texport WINPR_CFLAGS="-I$(STAGING_DIR)/usr/include/winpr2" && \\
-          \t\texport WINPR_LIBS="-lwinpr2" && \\
-          \t\t./configure \\
-          \t\t\t--prefix=/usr \\
-          \t\t\t--host=$(GNU_TARGET_NAME) \\
-          \t\t\t--build=$(GNU_HOST_NAME) \\
-          \t\t\t--with-rdp \\
-          \t\t\t--without-vnc \\
-          \t\t\t--without-ssh \\
-          \t\t\t--without-telnet \\
-          \t\t\t--disable-guacenc \\
-          \t\t\t--disable-guaclog \\
-          \t\t\t--with-cairo \\
-          \t\t\t--with-pango \\
-          \t\t\t--with-ffmpeg=no \\
-          \t\t\t--with-terminal=no \\
-          \t)
-          endef
-
-          define Package/guacd/install
-          \t$(INSTALL_DIR) $(1)/usr/sbin
-          \t$(INSTALL_BIN) $(PKG_BUILD_DIR)/src/guacd/guacd $(1)/usr/sbin/
-          \t$(INSTALL_DIR) $(1)/usr/lib
-          \t$(CP) $(PKG_BUILD_DIR)/src/libguac/.libs/libguac.so* $(1)/usr/lib/
-          \t$(CP) $(PKG_BUILD_DIR)/src/protocols/rdp/.libs/libguac-client-rdp.so* $(1)/usr/lib/
-          endef
-
-          $(eval $(call BuildPackage,guacd))
-          """
-          with open("sdk/package/guacamole-server/Makefile", "w") as f:
-              f.write(makefile_content)
-          PYEOF
-
-      - name: Configure and Compile guacd
-        run: |
-          cd sdk
-          echo "CONFIG_PACKAGE_guacd=y" >> .config
-          echo "CONFIG_PACKAGE_libcairo=y" >> .config
-          echo "CONFIG_PACKAGE_libjpeg-turbo=y" >> .config
-          echo "CONFIG_PACKAGE_libpng=y" >> .config
-          echo "CONFIG_PACKAGE_ossp-uuid=y" >> .config
-          echo "CONFIG_PACKAGE_freerdp=y" >> .config
-          echo "CONFIG_PACKAGE_libopenssl=y" >> .config
-          echo "CONFIG_PACKAGE_pango=y" >> .config
-          
-          export STAGING_DIR=$(pwd)/staging_dir
-          export PATH=$(pwd)/staging_dir/host/bin:$PATH
-          
-          make defconfig
-          
-          # 执行编译，如果失败则精准提取 config.log 中的错误行
-          make package/guacamole-server/compile V=s -j1 || (
-            echo "=== BUILD FAILED ==="; 
-            echo "--- CRITICAL ERRORS IN CONFIG.LOG ---"; 
-            find build_dir -name "config.log" -path "*guacamole*" -exec grep -n -i -E "error|not found|no such file|cannot find|undefined reference" {} \; ; 
-            exit 1
-          )
-
-      - name: Upload ALL IPKs
-        if: always()
+      - name: 上传编译完成的全架构二进制产物
         uses: actions/upload-artifact@v4
         with:
-          name: all-ipks
-          path: sdk/bin/packages/*/base/*.ipk
+          name: zteOnu-Validated-All-Arch-Binaries
+          path: |
+            zteonu-*
+          retention-days: 90
