@@ -1,52 +1,58 @@
 name: Build zteOnu Zero-Error Multi-Arch Binaries
+
 on:
-  push:
-    branches: [ main, master ]
-    tags:
-      - 'v*'
-  pull_request:
-    branches: [ main, master ]
-  workflow_dispatch:
+push:
+branches: [ main, master ]
+tags:
+- 'v*'
+pull_request:
+branches: [ main, master ]
+workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: 拉取官方zteOnu源码
-        uses: actions/checkout@v4
-        with:
-          repository: Septrum101/zteOnu
-          fetch-depth: 0
-          ref: main
+build:
+runs-on: ubuntu-latest
+steps:
+- name: 拉取官方zteOnu源码
+uses: actions/checkout@v4
+with:
+repository: Septrum101/zteOnu
+fetch-depth: 1
 
-      - name: 安装指定版本Go编译环境
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21.10'
-          cache: true
-          check-latest: true
+text
+  - name: 安装指定版本Go编译环境
+    uses: actions/setup-go@v5
+    with:
+      go-version: '1.21.10'
+      cache: true
+      check-latest: true
 
-      - name: 全架构交叉编译生成可执行文件
-        run: |
-          # 编译适配Arm-v7a架构的二进制文件
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w" -o zteonu-linux-armv7 main.go
-          # 编译适配x86_64架构的二进制文件
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o zteonu-linux-amd64 main.go
-          # 编译适配Arm64架构的二进制文件
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o zteonu-linux-arm64 main.go
-          # 编译适配MIPS大端架构的二进制文件
-          CGO_ENABLED=0 GOOS=linux GOARCH=mips go build -ldflags "-s -w" -o zteonu-linux-mips main.go
-          # 编译适配MIPS小端架构的二进制文件
-          CGO_ENABLED=0 GOOS=linux GOARCH=mipsle go build -ldflags "-s -w" -o zteonu-linux-mipsle main.go
-          # 批量给所有生成的二进制文件添加可执行权限
-          chmod +x zteonu-*
-          # 校验所有二进制文件生成成功
-          ls -lh zteonu-*
+  - name: 全架构交叉编译生成可执行文件
+    run: |
+      echo "开始交叉编译..."
+      LDFLAGS="-s -w -trimpath"
+      echo "Building for linux/arm/v7..."
+      CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "$LDFLAGS" -o zteonu-linux-armv7 main.go
+      echo "Building for linux/amd64..."
+      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o zteonu-linux-amd64 main.go
+      echo "Building for linux/arm64..."
+      CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "$LDFLAGS" -o zteonu-linux-arm64 main.go
+      echo "Building for linux/mips..."
+      CGO_ENABLED=0 GOOS=linux GOARCH=mips go build -ldflags "$LDFLAGS" -o zteonu-linux-mips main.go
+      echo "Building for linux/mipsle..."
+      CGO_ENABLED=0 GOOS=linux GOARCH=mipsle go build -ldflags "$LDFLAGS" -o zteonu-linux-mipsle main.go
+      chmod +x zteonu-*
+      echo "编译完成，文件列表："
+      ls -lh zteonu-*
 
-      - name: 上传编译完成的全架构二进制产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: zteOnu-Validated-All-Arch-Binaries
-          path: |
-            zteonu-*
-          retention-days: 90
+  - name: 上传编译完成的全架构二进制产物
+    uses: actions/upload-artifact@v4
+    with:
+      name: zteOnu-Validated-All-Arch-Binaries
+      path: |
+        zteonu-linux-armv7
+        zteonu-linux-amd64
+        zteonu-linux-arm64
+        zteonu-linux-mips
+        zteonu-linux-mipsle
+      retention-days: 90
