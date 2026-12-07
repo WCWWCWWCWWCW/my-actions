@@ -1,77 +1,116 @@
-name: Build zteOnu Zero-Error Multi-Arch Binaries
+name: Build Shield CLI ARMv7
 
 on:
-  push:
-    branches: [ main, master ]
-    tags:
-      - 'v*'
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-shield-armv7
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build Multi-Arch Binaries
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 30
+
+    env:
+      GOOS: linux
+      GOARCH: arm
+      GOARM: 7
+      CGO_ENABLED: 0
+      GOPROXY: https://proxy.golang.org,direct
+
     steps:
-      - name: 拉取官方 zteOnu 源码
+      - name: Checkout Shield CLI source
         uses: actions/checkout@v4
         with:
-          repository: Septrum101/zteOnu
+          repository: fengyily/shield-cli
+          path: shield-cli
           fetch-depth: 1
 
-      - name: 安装指定版本 Go 编译环境
+      - name: Setup Go (from upstream go.mod)
         uses: actions/setup-go@v5
         with:
-          go-version: '1.21.10'
-          cache: true
+          go-version-file: shield-cli/go.mod
+          cache: false
           check-latest: true
-        # 【关键修复】强制使用本地已安装的 Go 版本，忽略 go.mod 中的 toolchain 指令
-        # 防止因 go.mod 声明了不存在的 go1.26 而尝试下载失败
-        env:
-          GOTOOLCHAIN: local
 
-      - name: 全架构交叉编译生成可执行文件
+      - name: Show toolchain and repo info
+        working-directory: shield-cli
         run: |
-          echo "开始交叉编译..."
-          
-          # 定义通用的 LDFLAGS，去除符号表和调试信息以减小体积
-          LDFLAGS="-s -w -trimpath"
-          
-          # 确保禁用 CGO，实现纯静态链接，提高兼容性
-          export CGO_ENABLED=0
+          go version
+          go env GOOS GOARCH GOARM CGO_ENABLED GOPROXY
+          echo "--- repo root ---"
+          ls -la
+          echo "--- go.mod head ---"
+          head -20 go.mod
 
-          # 1. Linux ARM v7 (常见于老款路由器/嵌入式设备)
-          echo "Building for linux/arm/v7..."
-          GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "$LDFLAGS" -o zteonu-linux-armv7 ./...
+      - name: Download modules
+        working-directory: shield-cli
+        run: go mod download
 
-          # 2. Linux AMD64 (常见于 x86_64 服务器/PC)
-          echo "Building for linux/amd64..."
-          GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o zteonu-linux-amd64 ./...
+      - name: Locate main package and build
+        id: build
+        working-directory: shield-cli
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          # 3. Linux ARM64 (常见于新款路由器/树莓派/Apple Silicon)
-          echo "Building for linux/arm64..."
-          GOOS=linux GOARCH=arm64 go build -ldflags "$LDFLAGS" -o zteonu-linux-arm64 ./...
+          candidates=(
+            "."
+            "./cmd/shield"
+            "./cmd/shield-cli"
+            "./cmd"
+            "./src"
+          )
 
-          # 4. Linux MIPS (常见于 Broadcom 芯片路由器，需软浮点)
-          echo "Building for linux/mips (softfloat)..."
-          GOOS=linux GOARCH=mips GOMIPS=softfloat go build -ldflags "$LDFLAGS" -o zteonu-linux-mips ./...
+          chosen=""
+          for c in "${candidates[@]}"; do
+            if [ ! -d "$c" ]; then
+              continue
+            fi
+            if go list -f '{{.Name}}' "$c" 2>/dev/null | grep -qx "main"; then
+              chosen="$c"
+              break
+            fi
+          done
 
-          # 5. Linux MIPS LE (小端序，常见于 MediaTek/Ralink 芯片路由器，需软浮点)
-          echo "Building for linux/mipsle (softfloat)..."
-          GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -ldflags "$LDFLAGS" -o zteonu-linux-mipsle ./...
+          if [ -z "$chosen" ]; then
+            echo "::error::未找到 main 包，已尝试: ${candidates[*]}"
+            echo "--- 目录结构 ---"
+            find . -maxdepth 2 -type d | sort
+            echo "--- 所有 main 包候选 ---"
+            go list -f '{{.ImportPath}} {{.Name}}' ./... 2>/dev/null | grep ' main$' || true
+            exit 1
+          fi
 
-          # 赋予执行权限
-          chmod +x zteonu-*
-          
-          echo "编译完成，文件列表："
-          ls -lh zteonu-*
+          echo "chosen=$chosen" >> "$GITHUB_OUTPUT"
+          echo "构建目标: $chosen"
+          go build -trimpath -ldflags "-s -w" -o shield "$chosen"
 
-      - name: 上传编译完成的全架构二进制产物
+      - name: Verify binary
+        working-directory: shield-cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f shield ]; then
+            echo "::error::未生成 shield 文件"
+            exit 1
+          fi
+          file shield
+          ls -lh shield
+          if ! file shield | grep -q "ARM"; then
+            echo "::error::生成的二进制不是 ARM 架构"
+            exit 1
+          fi
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zteOnu-Validated-All-Arch-Binaries
-          # 使用通配符上传所有生成的二进制文件，更加健壮
-          path: zteonu-*
-          retention-days: 90
+          name: shield-armv7
+          path: shield-cli/shield
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
