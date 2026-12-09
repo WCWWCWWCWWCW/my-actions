@@ -1,4 +1,4 @@
-name: Build IronRDP Gateway
+name: Build IronRDP Gateway V4
 
 on:
   workflow_dispatch:
@@ -35,44 +35,68 @@ jobs:
         run: |
           mkdir -p gateway/dist
           
-          # 写入极简的 index.html，绝不包含复杂的模板语法
+          # 1. 写入前端网页，包含自动读取配置并连接 Canvas 的逻辑
           cat > gateway/dist/index.html << 'HTML_EOF'
           <!DOCTYPE html>
           <html>
           <head>
               <meta charset="utf-8">
-              <title>IronRDP Gateway</title>
-              <style>body { background: #1e1e1e; color: #fff; font-family: sans-serif; }</style>
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <title>IronRDP Auto Gateway</title>
+              <script src="/config.js"></script>
+              <style>
+                  body { background: #1e1e1e; color: #fff; font-family: monospace; margin: 0; overflow: hidden; }
+                  #status { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.7); padding: 5px 10px; border-radius: 4px; z-index: 10; }
+                  canvas { width: 100vw; height: 100vh; display: block; outline: none; }
+              </style>
           </head>
           <body>
-              <h3>IronRDP 正在尝试连接...</h3>
-              <canvas id="screen" width="1920" height="1080" tabindex="1"></canvas>
+              <div id="status">WASM 正在初始化...</div>
+              <canvas id="screen" tabindex="1"></canvas>
+
               <script type="module">
                   import init, * as rdp from './ironrdp_web.js';
-                  async function start() {
-                      await init();
+                  
+                  async function boot() {
+                      const status = document.getElementById('status');
                       try {
+                          await init();
+                          status.innerText = "正在连接目标: " + window.RDP_CONFIG.target;
+                          
+                          const wsUrl = "ws://" + window.location.host + "/ws";
+                          const canvas = document.getElementById('screen');
+
+                          // 尝试调用 IronRDP 的 wasm 连接接口
                           if (rdp.start) {
-                              rdp.start("", "", document.getElementById("screen"));
+                              await rdp.start(wsUrl, window.RDP_CONFIG.user, window.RDP_CONFIG.pass, canvas);
+                              status.innerText = "连接成功!";
+                          } else if (rdp.connect) {
+                              await rdp.connect(wsUrl, window.RDP_CONFIG.user, window.RDP_CONFIG.pass, canvas);
+                              status.innerText = "连接成功!";
                           } else {
-                              console.log("WASM 已加载，但未找到 start 接口。");
+                              status.innerText = "WASM 版本接口不匹配，找不到 start/connect。";
                           }
-                      } catch(e) { console.error(e); }
+                      } catch (e) {
+                          status.innerText = "连接失败: " + e.message;
+                          console.error(e);
+                      }
                   }
-                  start();
+                  boot();
               </script>
           </body>
           </html>
           HTML_EOF
           
-          # 写入 Go 源码，去掉所有复杂的动态生成逻辑，保持纯粹
+          # 2. 写入 Go 源码，解析参数并拦截 config.js 注入密码
           cat > gateway/main.go << 'GO_EOF'
           package main
 
           import (
           	"embed"
           	"flag"
+          	"fmt"
           	"io"
+          	"io/fs"
           	"log"
           	"net"
           	"net/http"
@@ -84,31 +108,53 @@ jobs:
 
           var upgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
           var targetAddr *string
+          var username *string
+          var password *string
 
           func handleWS(w http.ResponseWriter, r *http.Request) {
           	conn, err := upgrader.Upgrade(w, r, nil)
-          	if err != nil { return }
+          	if err != nil {
+          		log.Println("WebSocket 升级失败:", err)
+          		return
+          	}
           	defer conn.Close()
+
           	tcpConn, err := net.Dial("tcp", *targetAddr)
-          	if err != nil { return }
+          	if err != nil {
+          		log.Println("TCP 连接失败:", err)
+          		return
+          	}
           	defer tcpConn.Close()
+
+          	log.Printf("WebSocket <-> TCP 隧道已建立: %s", *targetAddr)
           	go io.Copy(tcpConn, conn.UnderlyingConn())
           	io.Copy(conn.UnderlyingConn(), tcpConn)
           }
 
           func main() {
-          	listen := flag.String("listen", "0.0.0.0:8080", "listen addr")
-          	targetAddr = flag.String("target", "", "RDP target")
+          	listen := flag.String("listen", "0.0.0.0:8080", "监听地址")
+          	targetAddr = flag.String("target", "", "目标RDP地址(IP:端口)")
+          	username = flag.String("user", "", "RDP 登录账号")
+          	password = flag.String("pass", "", "RDP 登录密码")
           	flag.Parse()
 
           	if *targetAddr == "" {
-          		log.Fatal("Please specify -target 192.168.x.x:3389")
+          		log.Fatal("必须指定 -target 192.168.1.100:3389")
           	}
 
-          	http.Handle("/", http.FileServer(http.FS(staticFiles)))
-          	http.HandleFunc("/ws", handleWS)
+          	// 拦截 config.js，动态注入账号密码
+          	http.HandleFunc("/config.js", func(w http.ResponseWriter, r *http.Request) {
+          		w.Header().Set("Content-Type", "application/javascript")
+          		fmt.Fprintf(w, "window.RDP_CONFIG = { target: '%s', user: '%s', pass: '%s' };", *targetAddr, *username, *password)
+          	})
+
+          	// 挂载剥离了 dist 的静态文件系统
+          	distFS, _ := fs.Sub(staticFiles, "dist")
+          	http.Handle("/", http.FileServer(http.FS(distFS)))
           	
-          	log.Printf("Gateway running on %s -> %s", *listen, *targetAddr)
+          	http.HandleFunc("/ws", handleWS)
+
+          	log.Printf("网关启动！监听: %s -> 转发到: %s", *listen, *targetAddr)
           	log.Fatal(http.ListenAndServe(*listen, nil))
           }
           GO_EOF
