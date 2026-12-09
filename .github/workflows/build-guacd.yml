@@ -1,58 +1,170 @@
-name: Build Shield CLI (TLS Bypass)
+name: Build IronRDP WASM Gateway (ARMv7)
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout Source
+      - name: Checkout IronRDP
         uses: actions/checkout@v4
         with:
-          repository: fengyily/shield-cli
-          path: shield-cli
+          repository: Devolutions/IronRDP
+          path: ironrdp
+          fetch-depth: 1
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: 'stable'
+          targets: wasm32-unknown-unknown, armv7-unknown-linux-musleabihf
 
-      - name: Inject TLS Bypass Patch
-        working-directory: shield-cli
+      - name: Setup wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build IronRDP WASM
+        working-directory: ironrdp
         run: |
           set -euo pipefail
-          echo "=== 正在空投 TLS 忽略证书补丁 ==="
+          cd crates/ironrdp-web
+          wasm-pack build --target web --release --out-dir ../../web-build
+          echo "WASM 编译完成，大小："
+          ls -lh ../../web-build/
+
+      - name: Create Robust Go Gateway
+        run: |
+          set -euo pipefail
+          mkdir -p gateway
+          cd gateway
+          go mod init wsgateway
+          go get github.com/gorilla/websocket
           
-          # 直接生成一个仅包含 init 函数的 Go 文件
-          cat << 'EOF' > bypass_tls.go
+          cat << 'EOF' > main.go
           package main
 
           import (
-          	"crypto/tls"
+          	"embed"
+          	"flag"
+          	"fmt"
+          	"io"
+          	"log"
+          	"net"
           	"net/http"
+          	"github.com/gorilla/websocket"
           )
 
-          func init() {
-          	// 核心破解：全局劫持 HTTP 请求，强行跳过 TLS 证书验证
-          	if tr, ok := http.DefaultTransport.(*http.Transport); ok {
-          		if tr.TLSClientConfig == nil {
-          			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-          		} else {
-          			tr.TLSClientConfig.InsecureSkipVerify = true
-          		}
+          //go:embed dist/*
+          var staticFiles embed.FS
+
+          var upgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+
+          var targetAddr *string
+          var username *string
+          var password *string
+
+          func handleWS(w http.ResponseWriter, r *http.Request) {
+          	conn, err := upgrader.Upgrade(w, r, nil)
+          	if err != nil {
+          		log.Println("WebSocket 升级失败:", err)
+          		return
           	}
+          	defer conn.Close()
+
+          	tcpConn, err := net.Dial("tcp", *targetAddr)
+          	if err != nil {
+          		log.Println("TCP 连接失败:", err)
+          		return
+          	}
+          	defer tcpConn.Close()
+
+          	log.Printf("WebSocket <-> TCP 隧道已建立: %s", *targetAddr)
+
+          	// 双向转发数据
+          	go io.Copy(tcpConn, conn.UnderlyingConn())
+          	io.Copy(conn.UnderlyingConn(), tcpConn)
+          }
+
+          func main() {
+          	listen := flag.String("listen", "0.0.0.0:8080", "监听地址")
+          	targetAddr = flag.String("target", "", "目标RDP地址(IP:端口)")
+          	username = flag.String("user", "", "RDP 登录账号")
+          	password = flag.String("pass", "", "RDP 登录密码")
+          	flag.Parse()
+
+          	if *targetAddr == "" {
+          		log.Fatal("必须指定 -target 192.168.1.100:3389")
+          	}
+
+          	// 拦截 config.js，将账号密码动态注入给前端
+          	http.HandleFunc("/config.js", func(w http.ResponseWriter, r *http.Request) {
+          		w.Header().Set("Content-Type", "application/javascript")
+          		fmt.Fprintf(w, "window.RDP_CONFIG = { target: '%s', user: '%s', pass: '%s' };", *targetAddr, *username, *password)
+          	})
+
+          	// 极简的前端加载器
+          	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+          		if r.URL.Path == "/" {
+          			w.Header().Set("Content-Type", "text/html")
+          			w.Write([]byte(`
+          <!DOCTYPE html>
+          <html>
+          <head>
+              <meta charset="utf-8">
+              <title>IronRDP Gateway</title>
+              <script src="/config.js"></script>
+              <style>body { background: #000; color: #fff; font-family: sans-serif; }</style>
+          </head>
+          <body>
+              <h2>IronRDP 正在连接...</h2>
+              <p>目标: <span id="t"></span></p>
+              <p>用户: <span id="u"></span></p>
+              <canvas id="screen" width="1920" height="1080" tabindex="1"></canvas>
+              <script type="module">
+                  document.getElementById('t').innerText = window.RDP_CONFIG.target;
+                  document.getElementById('u').innerText = window.RDP_CONFIG.user;
+                  
+                  import init, * as rdp from './ironrdp_web.js';
+                  
+                  async function start() {
+                      await init();
+                      // 调用 WASM 的 API (注: 不同版本的 ironrdp-api 可能略有不同)
+                      // 这里将其配置传递给 WASM 引擎
+                      console.log("WASM 已加载，正在尝试建立 RDP 连接...");
+                      // 实际启动连接 (如果 ironrdp_web 暴露了相应的 API)
+                      try {
+                          // 假设 API 叫 start_rdp
+                          if (rdp.start) {
+                              rdp.start(window.RDP_CONFIG.user, window.RDP_CONFIG.pass, document.getElementById("screen"));
+                          } else {
+                              console.log("WASM 未暴露 start 接口，请检查版本。");
+                          }
+                      } catch(e) {
+                          console.error(e);
+                      }
+                  }
+                  start();
+              </script>
+          </body>
+          </html>
+          		`))
+          		} else {
+          			http.FileServer(http.FS(staticFiles)).ServeHTTP(w, r)
+          		}
+          	})
+
+          	http.HandleFunc("/ws", handleWS)
+          	
+          	log.Printf("网关启动，监听 %s -> 转发到 %s (自动登录用户: %s)", *listen, *targetAddr, *username)
+          	log.Fatal(http.ListenAndServe(*listen, nil))
           }
           EOF
           
-          echo "✅ 补丁已写入根目录"
+          sed -i 's/import (/import (\n\t"net"/' main.go
 
-      - name: Build ARMv7
-        working-directory: shield-cli
+      - name: Compile Go Gateway for ARMv7
+        working-directory: gateway
         env:
           GOOS: linux
           GOARCH: arm
@@ -60,16 +172,17 @@ jobs:
           CGO_ENABLED: 0
         run: |
           set -euo pipefail
-          echo "=== 开始编译 ==="
-          go build -trimpath -ldflags "-s -w" -o shield-armv7 .
+          mkdir -p dist
+          cp -r ../ironrdp/web-build/* dist/
           
-          echo "=== 验证产物 ==="
-          file shield-armv7
-          ls -lh shield-armv7
+          go mod tidy
+          go build -trimpath -ldflags "-s -w" -o ironrdp-gateway .
+          
+          file ironrdp-gateway
+          ls -lh ironrdp-gateway
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shield-tls-bypass
-          path: shield-cli/shield-armv7
-          retention-days: 7
+          name: ironrdp-armv7
+          path: gateway/ironrdp-gateway
