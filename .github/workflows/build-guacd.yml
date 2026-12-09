@@ -1,4 +1,4 @@
-name: Build Shield CLI ARMv7
+name: Build Warpgate ARMv7 (Extreme Robust)
 
 on:
   workflow_dispatch:
@@ -7,110 +7,119 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-shield-armv7
+  group: build-warpgate-armv7
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    env:
-      GOOS: linux
-      GOARCH: arm
-      GOARM: 7
-      CGO_ENABLED: 0
-      GOPROXY: https://proxy.golang.org,direct
+    timeout-minutes: 60
 
     steps:
-      - name: Checkout Shield CLI source
+      - name: Checkout Warpgate
         uses: actions/checkout@v4
         with:
-          repository: fengyily/shield-cli
-          path: shield-cli
+          repository: warp-tech/warpgate
+          path: warpgate
           fetch-depth: 1
 
-      - name: Setup Go (from upstream go.mod)
-        uses: actions/setup-go@v5
+      # ---------------- 前端构建环境 ----------------
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
         with:
-          go-version-file: shield-cli/go.mod
-          cache: false
-          check-latest: true
+          node-version: '20'
 
-      - name: Show toolchain and repo info
-        working-directory: shield-cli
+      - name: Install pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: 9
+          run_install: false
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('warpgate/warpgate-web/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-pnpm-store-
+
+      - name: Build Frontend Web UI
+        working-directory: warpgate/warpgate-web
         run: |
-          go version
-          go env GOOS GOARCH GOARM CGO_ENABLED GOPROXY
-          echo "--- repo root ---"
-          ls -la
-          echo "--- go.mod head ---"
-          head -20 go.mod
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm build
+          if [ ! -d "dist" ]; then
+            echo "::error::前端构建失败，未生成 dist 目录"
+            exit 1
+          fi
+          echo "前端构建成功，产物大小："
+          du -sh dist
 
-      - name: Download modules
-        working-directory: shield-cli
-        run: go mod download
+      # ---------------- 后端交叉编译环境 ----------------
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
 
-      - name: Locate main package and build
-        id: build
-        working-directory: shield-cli
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: warpgate
+          cache-targets: true
+
+      - name: Install cross
+        run: cargo install cross --locked
+
+      # ---------------- 编译与验证 ----------------
+      - name: Cross Compile Warpgate
+        working-directory: warpgate
+        env:
+          # 强制底层 C 库静态链接，防止 OpenWrt 缺库
+          OPENSSL_STATIC: '1'
+          OPENSSL_LIB_DIR: '/usr/lib'
+          OPENSSL_INCLUDE_DIR: '/usr/include'
+        run: |
+          set -euo pipefail
+          echo "开始交叉编译 (ARMv7 musl)..."
+          # 指向 armv7-unknown-linux-musleabihf 目标，强制静态
+          cross build --release --target armv7-unknown-linux-musleabihf
+
+      - name: Verify Binary Architecture
+        working-directory: warpgate
         shell: bash
         run: |
           set -euo pipefail
-
-          candidates=(
-            "."
-            "./cmd/shield"
-            "./cmd/shield-cli"
-            "./cmd"
-            "./src"
-          )
-
-          chosen=""
-          for c in "${candidates[@]}"; do
-            if [ ! -d "$c" ]; then
-              continue
-            fi
-            if go list -f '{{.Name}}' "$c" 2>/dev/null | grep -qx "main"; then
-              chosen="$c"
-              break
-            fi
-          done
-
-          if [ -z "$chosen" ]; then
-            echo "::error::未找到 main 包，已尝试: ${candidates[*]}"
-            echo "--- 目录结构 ---"
-            find . -maxdepth 2 -type d | sort
-            echo "--- 所有 main 包候选 ---"
-            go list -f '{{.ImportPath}} {{.Name}}' ./... 2>/dev/null | grep ' main$' || true
+          BIN_PATH="target/armv7-unknown-linux-musleabihf/release/warpgate"
+          if [ ! -f "$BIN_PATH" ]; then
+            echo "::error::编译失败，找不到产物 $BIN_PATH"
             exit 1
           fi
-
-          echo "chosen=$chosen" >> "$GITHUB_OUTPUT"
-          echo "构建目标: $chosen"
-          go build -trimpath -ldflags "-s -w" -o shield "$chosen"
-
-      - name: Verify binary
-        working-directory: shield-cli
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f shield ]; then
-            echo "::error::未生成 shield 文件"
+          
+          echo "=== 产物信息 ==="
+          ls -lh "$BIN_PATH"
+          file "$BIN_PATH"
+          
+          # 验证是否为 ARM 架构
+          if ! file "$BIN_PATH" | grep -q "ARM"; then
+            echo "::error::产物不是 ARM 架构！"
             exit 1
           fi
-          file shield
-          ls -lh shield
-          if ! file shield | grep -q "ARM"; then
-            echo "::error::生成的二进制不是 ARM 架构"
-            exit 1
+          # 验证是否为静态链接 (musl)
+          if ldd "$BIN_PATH" 2>&1 | grep -q "not a dynamic executable"; then
+            echo "✅ 静态链接验证通过，完美适配 OpenWrt！"
+          else
+            echo "::warning::看起来不是完全静态的，请检查是否动态链接了系统库。"
           fi
 
-      - name: Upload artifact
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shield-armv7
-          path: shield-cli/shield
+          name: warpgate-armv7
+          path: warpgate/target/armv7-unknown-linux-musleabihf/release/warpgate
           if-no-files-found: error
-          overwrite: true
-          retention-days: 30
+          retention-days: 7
