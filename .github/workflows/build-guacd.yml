@@ -1,4 +1,4 @@
-name: Build go-rdp ARMv7
+name: Build Shield CLI (Ignore TLS)
 
 on:
   workflow_dispatch:
@@ -12,48 +12,57 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Checkout go-rdp
+      - name: Checkout Shield CLI
         uses: actions/checkout@v4
         with:
-          repository: rcarmo/go-rdp
-          path: go-rdp
-          fetch-depth: 1
+          repository: fengyily/shield-cli
+          path: shield-cli
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: 'stable'
 
-      - name: Smart WASM Build & Prepare Embed
-        working-directory: go-rdp
+      - name: Patch TLS Verification (魔改源码)
+        working-directory: shield-cli
         run: |
           set -euo pipefail
-          echo "=== 强制创建 dist 目录 ==="
-          mkdir -p web/dist
+          echo "=== 开始寻找并注入跳过证书验证的代码 ==="
           
-          echo "=== 尝试编译 WASM ==="
-          # 尝试寻找 wasm 源码并编译
-          WASM_FILE=$(grep -rl "syscall/js" . --include="*.go" | head -n 1 || true)
-          if [ -n "$WASM_FILE" ]; then
-            WASM_DIR=$(dirname "$WASM_FILE")
-            echo "找到 WASM: $WASM_FILE"
-            GOOS=js GOARCH=wasm go build -o web/dist/main.wasm "$WASM_DIR" || true
-            cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/dist/ 2>/dev/null || cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/dist/ 2>/dev/null || true
-          fi
-          
-          echo "=== 兜底：写入 index.html 占位符，防止 go:embed 报错 ==="
-          # 如果项目本身自带 index.html，把它拷进 dist
-          if [ -f "web/index.html" ]; then
-             cp web/index.html web/dist/index.html
-          else
-             echo "<html><body><h2>go-rdp is running</h2><p>Frontend wasm missing.</p></body></html>" > web/dist/index.html
-          fi
-          
-          echo "=== 最终 web/dist 目录内容 ==="
-          ls -lh web/dist/
+          # 用 Python 写一个脚本，遍历所有 go 文件，替换 http.Client 和 DefaultTransport
+          cat << 'EOF' > patch.py
+          import os
+          import re
 
-      - name: Build ARMv7 Binary
-        working-directory: go-rdp
+          for root, dirs, files in os.walk('.'):
+              for file in files:
+                  if file.endswith('.go'):
+                      path = os.path.join(root, file)
+                      with open(path, 'r', encoding='utf-8') as f:
+                          content = f.read()
+                      
+                      # 查找是否有发起 HTTP 请求的迹象
+                      if 'http.Client' in content or 'http.DefaultTransport' in content or 'websocket.DefaultDialer' in content:
+                          print(f"发现可能发起请求的文件: {path}")
+                          
+                          # 1. 如果包里有 tls 导入，或者我们用全限定名
+                          # 强制全局劫持默认 Transport
+                          if 'func init() {' not in content and 'func main() {' in content:
+                              content = content.replace('func main() {', 
+                                'func main() {\n\tif tr, ok := http.DefaultTransport.(*http.Transport); ok {\n\t\ttr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}\n\t}\n\tif websocket.DefaultDialer != nil {\n\t\twebsocket.DefaultDialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}\n\t}')
+                              
+                          # 2. 如果它显式声明了 &http.Client{Transport: ...}
+                          content = content.replace('TLSClientConfig: &tls.Config{}', 'TLSClientConfig: &tls.Config{InsecureSkipVerify: true}')
+                          
+                          with open(path, 'w', encoding='utf-8') as f:
+                              f.write(content)
+                          print(f" -> 已打补丁: {path}")
+          EOF
+          
+          python3 patch.py
+
+      - name: Fix Imports and Build
+        working-directory: shield-cli
         env:
           GOOS: linux
           GOARCH: arm
@@ -61,21 +70,21 @@ jobs:
           CGO_ENABLED: 0
         run: |
           set -euo pipefail
-          echo "=== 交叉编译 ARMv7 后端 ==="
-          go build -trimpath -ldflags "-s -w" -o go-rdp-armv7 ./cmd/server
+          # 尝试使用 goimports 自动补齐我们注入的包名 (http, tls, websocket)
+          # 如果没装 goimports 就手动跑，可能会报错，所以先装它
+          go install golang.org/x/tools/cmd/goimports@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          goimports -w .
           
-          echo "=== 验证产物 ==="
-          file go-rdp-armv7
-          ls -lh go-rdp-armv7
+          echo "=== 开始交叉编译 ==="
+          go build -trimpath -ldflags "-s -w" -o shield-armv7 .
           
-          if ! file go-rdp-armv7 | grep -q "ARM"; then
-            echo "::error::编译出来的不是 ARM 架构！"
-            exit 1
-          fi
+          file shield-armv7
+          ls -lh shield-armv7
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: go-rdp-armv7
-          path: go-rdp/go-rdp-armv7
+          name: shield-tls-bypass
+          path: shield-cli/shield-armv7
           retention-days: 7
