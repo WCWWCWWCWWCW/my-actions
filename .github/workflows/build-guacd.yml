@@ -51,7 +51,12 @@ jobs:
         working-directory: warpgate/warpgate-web
         run: |
           set -euo pipefail
-          pnpm install --frozen-lockfile
+          pnpm config set registry https://registry.npmmirror.com
+          if [ -f "pnpm-lock.yaml" ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install --no-frozen-lockfile
+          fi
           pnpm build
           if [ ! -d "dist" ]; then
             echo "::error::前端构建失败，未生成 dist 目录"
@@ -79,14 +84,12 @@ jobs:
       - name: Cross Compile Warpgate
         working-directory: warpgate
         env:
-          # 强制底层 C 库静态链接，防止 OpenWrt 缺库
           OPENSSL_STATIC: '1'
           OPENSSL_LIB_DIR: '/usr/lib'
           OPENSSL_INCLUDE_DIR: '/usr/include'
         run: |
           set -euo pipefail
           echo "开始交叉编译 (ARMv7 musl)..."
-          # 指向 armv7-unknown-linux-musleabihf 目标，强制静态
           cross build --release --target armv7-unknown-linux-musleabihf
 
       - name: Verify Binary Architecture
@@ -104,12 +107,11 @@ jobs:
           ls -lh "$BIN_PATH"
           file "$BIN_PATH"
           
-          # 验证是否为 ARM 架构
           if ! file "$BIN_PATH" | grep -q "ARM"; then
             echo "::error::产物不是 ARM 架构！"
             exit 1
           fi
-          # 验证是否为静态链接 (musl)
+          
           if ldd "$BIN_PATH" 2>&1 | grep -q "not a dynamic executable"; then
             echo "✅ 静态链接验证通过，完美适配 OpenWrt！"
           else
