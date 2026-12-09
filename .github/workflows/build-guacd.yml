@@ -1,4 +1,4 @@
-name: Build go-rdp ARMv7 (Native Go)
+name: Build go-rdp ARMv7 (Smart Build)
 
 on:
   workflow_dispatch:
@@ -24,24 +24,39 @@ jobs:
         with:
           go-version: 'stable'
 
-      - name: Build Frontend WASM
+      - name: Smart Build Frontend WASM
         working-directory: go-rdp
-        env:
-          GOOS: js
-          GOARCH: wasm
         run: |
           set -euo pipefail
-          echo "=== 编译 WASM 模块 ==="
-          # 使用原生 Go 编译 wasm，输出到 web 目录下
-          go build -o web/main.wasm ./cmd/wasm
+          echo "=== 当前目录结构（前两层） ==="
+          find . -maxdepth 2 -type d | sort
           
-          # 复制 Go 原生的 wasm 胶水代码到 web 目录
-          cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/ || true
+          echo "=== 智能探测 WASM 源码目录 ==="
+          WASM_DIR=""
+          # 全局搜索包含 "syscall/js" 的 go 文件（这是 Go 编译到浏览器的核心标志）
+          WASM_FILE=$(grep -rl "syscall/js" . --include="*.go" | head -n 1 || true)
           
-          echo "WASM 编译完成，大小如下："
-          ls -lh web/main.wasm
+          if [ -n "$WASM_FILE" ]; then
+            WASM_DIR=$(dirname "$WASM_FILE")
+            echo "✅ 找到 WASM 源码: $WASM_FILE (目录: $WASM_DIR)"
+          else
+            echo "::warning::未找到包含 syscall/js 的 go 文件，强制尝试在当前根目录编译 WASM"
+            WASM_DIR="."
+          fi
 
-      - name: Build ARMv7 Static Binary
+          echo "=== 编译 WASM 模块 ==="
+          mkdir -p web
+          GOOS=js GOARCH=wasm go build -o web/main.wasm "$WASM_DIR"
+          
+          echo "=== 复制 Go 的 JS 胶水代码 ==="
+          # 兼容不同 Go 版本的路径
+          cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/ 2>/dev/null || \
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/ 2>/dev/null || \
+          echo "::warning::未找到 wasm_exec.js 胶水代码，可能影响网页加载"
+          
+          ls -lh web/
+
+      - name: Smart Build ARMv7 Server
         working-directory: go-rdp
         env:
           GOOS: linux
@@ -50,9 +65,27 @@ jobs:
           CGO_ENABLED: 0
         run: |
           set -euo pipefail
-          echo "=== 交叉编译 Go 后端 ==="
-          # 这里使用了 -tags=embed，确保把前端文件嵌入到单文件二进制中 (如果项目支持)
-          go build -trimpath -ldflags "-s -w" -o go-rdp-armv7 .
+          echo "=== 智能探测后端源码目录 ==="
+          MAIN_DIR=""
+          # 找所有包含 func main 的文件
+          ALL_MAINS=$(grep -rl "func main()" . --include="*.go" | grep -v "_test.go" || true)
+          
+          for f in $ALL_MAINS; do
+            # 排除掉 WASM 的 main
+            if ! echo "$f" | grep -qi "wasm"; then
+              MAIN_DIR=$(dirname "$f")
+              break
+            fi
+          done
+          
+          if [ -z "$MAIN_DIR" ]; then
+            echo "::warning::未找到明确的后端 main，强制尝试在根目录编译"
+            MAIN_DIR="."
+          fi
+          
+          echo "✅ 确认后端源码目录: $MAIN_DIR"
+          echo "=== 交叉编译 ARMv7 二进制 ==="
+          go build -trimpath -ldflags "-s -w" -o go-rdp-armv7 "$MAIN_DIR"
           
           echo "=== 验证产物 ==="
           file go-rdp-armv7
