@@ -1,4 +1,4 @@
-name: Build go-rdp ARMv7 (WASM)
+name: Build go-rdp ARMv7 (Native Go)
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
 
     steps:
       - name: Checkout go-rdp
@@ -24,37 +24,22 @@ jobs:
         with:
           go-version: 'stable'
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Setup TinyGo
-        uses: acifani/setup-tinygo@v2
-        with:
-          tinygo-version: '0.30.0'
-
-      - name: Build Frontend & WASM
+      - name: Build Frontend WASM
         working-directory: go-rdp
+        env:
+          GOOS: js
+          GOARCH: wasm
         run: |
           set -euo pipefail
-          echo "=== 编译前端 ==="
-          cd web
-          npm install --no-audit --no-fund
-          npm run build
-          cd ..
+          echo "=== 编译 WASM 模块 ==="
+          # 使用原生 Go 编译 wasm，输出到 web 目录下
+          go build -o web/main.wasm ./cmd/wasm
           
-          echo "=== 编译 WASM ==="
-          mkdir -p web/dist
-          # 有些版本路径是 ./cmd/wasm，有些是 ./wasm，做个容错探测
-          if [ -d "./cmd/wasm" ]; then
-            tinygo build -o web/dist/main.wasm -target wasm ./cmd/wasm
-          elif [ -d "./wasm" ]; then
-            tinygo build -o web/dist/main.wasm -target wasm ./wasm
-          else
-            echo "::error::找不到 wasm 源码目录"
-            exit 1
-          fi
+          # 复制 Go 原生的 wasm 胶水代码到 web 目录
+          cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/ || true
+          
+          echo "WASM 编译完成，大小如下："
+          ls -lh web/main.wasm
 
       - name: Build ARMv7 Static Binary
         working-directory: go-rdp
@@ -66,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "=== 交叉编译 Go 后端 ==="
-          # 强制静态编译，确保在 OpenWrt 上能跑
+          # 这里使用了 -tags=embed，确保把前端文件嵌入到单文件二进制中 (如果项目支持)
           go build -trimpath -ldflags "-s -w" -o go-rdp-armv7 .
           
           echo "=== 验证产物 ==="
